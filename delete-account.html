@@ -1,0 +1,169 @@
+<!doctype html>
+<!--
+  Account deletion page for Google Play's "delete account on the web" rule.
+  Host it anywhere static (GitHub Pages works) and put its URL in the Play
+  Console's Data safety form and in the app listing.
+
+  Before publishing, replace the two values below with the live project's
+  URL and publishable key (Supabase Dashboard -> Project Settings -> API).
+  The publishable key is meant to be public; never put the secret key here.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delete your Flourwish account</title>
+  <style>
+    :root { color-scheme: light dark; --accent: #4f46e5; --danger: #b3261e; }
+    body { font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.5rem; }
+    label { display: block; margin: 1rem 0 .25rem; font-weight: 600; }
+    input { width: 100%; box-sizing: border-box; padding: .75rem; font-size: 1rem; border-radius: .5rem; border: 1px solid #888; }
+    button { margin-top: 1rem; min-height: 48px; padding: 0 1.25rem; font-size: 1rem; border: 0; border-radius: .5rem; color: #fff; background: var(--accent); cursor: pointer; }
+    button.danger { background: var(--danger); }
+    button:disabled { opacity: .5; cursor: default; }
+    .step { display: none; }
+    .step.active { display: block; }
+    .msg { margin-top: 1rem; }
+    .error { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <h1>Delete your Flourwish account</h1>
+  <p>
+    This permanently deletes your account and everything synced to it: logs,
+    medications, doses, cycles, goals, settings and coach chats. It can't be
+    undone. A copy stays on your phone until you sign out of the app or
+    uninstall it.
+  </p>
+  <p>You can also do this in the app: <strong>Settings → Account &amp; sync → Delete account</strong>.</p>
+
+  <section id="step-email" class="step active">
+    <label for="email">The email you sign in with</label>
+    <input id="email" type="email" autocomplete="email" required>
+    <div id="check"></div>
+    <button id="send">Send me a code</button>
+  </section>
+
+  <section id="step-code" class="step">
+    <label for="code">The 6-digit code from the email</label>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+    <button id="verify">Continue</button>
+  </section>
+
+  <section id="step-confirm" class="step">
+    <p>Signed in as <strong id="who"></strong>.</p>
+    <button id="delete" class="danger">Delete my account and all my data</button>
+  </section>
+
+  <section id="step-done" class="step">
+    <p><strong>Your account and its data were deleted.</strong></p>
+  </section>
+
+  <p id="msg" class="msg" role="status" aria-live="polite"></p>
+
+  <script>
+    // No libraries: plain calls to Supabase Auth and the database API. The
+    // one outside script is Cloudflare's human check, loaded only when its
+    // public site key is filled in below (needed once CAPTCHA protection is
+    // on in the Supabase project).
+    const SUPABASE_URL = "https://hanzzgrubyrqutsqohfb.supabase.co";
+    const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_J4ChVVPuRNdsQqhVSpCxWA_t1T67LYk";
+
+    const TURNSTILE_SITE_KEY = "0x4AAAAAAG1XSm0nkDcxbOzG";
+
+    let accessToken = null;
+    let captchaToken = null;
+    const $ = (id) => document.getElementById(id);
+    const show = (id) => {
+      document.querySelectorAll(".step").forEach((s) => s.classList.remove("active"));
+      $(id).classList.add("active");
+    };
+    const say = (text, isError = false) => {
+      $("msg").textContent = text;
+      $("msg").className = "msg" + (isError ? " error" : "");
+    };
+    async function call(path, body, token) {
+      const headers = { "apikey": SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = "Bearer " + token;
+      const res = await fetch(SUPABASE_URL + path, {
+        method: "POST", headers, body: JSON.stringify(body ?? {}),
+      });
+      const text = await res.text();
+      return { ok: res.ok, data: text ? JSON.parse(text) : null };
+    }
+
+    if (TURNSTILE_SITE_KEY) {
+      const s = document.createElement("script");
+      s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      s.onload = () => turnstile.render($("check"), {
+        sitekey: TURNSTILE_SITE_KEY,
+        callback: (t) => { captchaToken = t; },
+        "expired-callback": () => { captchaToken = null; },
+      });
+      s.onerror = () => say("The human check couldn't load. Reload the page to try again.", true);
+      document.head.append(s);
+    }
+
+    $("send").onclick = async () => {
+      const email = $("email").value.trim();
+      if (!email) return say("Enter your email.", true);
+      if (TURNSTILE_SITE_KEY && !captchaToken) return say("Wait for the human check to finish, then try again.", true);
+      $("send").disabled = true;
+      try {
+        // create_user: false, so this page never creates accounts.
+        const r = await call("/auth/v1/otp", {
+          email, create_user: false,
+          ...(captchaToken ? { gotrue_meta_security: { captcha_token: captchaToken } } : {}),
+        });
+        // A token works once.
+        captchaToken = null;
+        if (TURNSTILE_SITE_KEY && window.turnstile) turnstile.reset();
+        // Same answer whether or not the address has an account.
+        say("If that email has an account, a code is on its way.");
+        show("step-code");
+      } catch {
+        say("Couldn't reach the server. Try again.", true);
+      } finally {
+        $("send").disabled = false;
+      }
+    };
+
+    $("verify").onclick = async () => {
+      $("verify").disabled = true;
+      try {
+        const r = await call("/auth/v1/verify", {
+          type: "email", email: $("email").value.trim(), token: $("code").value.trim(),
+        });
+        if (!r.ok || !r.data?.access_token) {
+          return say("That code didn't work. Check it, or send a new one.", true);
+        }
+        accessToken = r.data.access_token;
+        $("who").textContent = r.data.user?.email ?? $("email").value.trim();
+        say("");
+        show("step-confirm");
+      } catch {
+        say("Couldn't reach the server. Try again.", true);
+      } finally {
+        $("verify").disabled = false;
+      }
+    };
+
+    $("delete").onclick = async () => {
+      if (!confirm("Delete your account and all your data? This can't be undone.")) return;
+      $("delete").disabled = true;
+      try {
+        const r = await call("/rest/v1/rpc/delete_my_account", {}, accessToken);
+        if (!r.ok) return say("Couldn't delete the account. Try again in a minute.", true);
+        accessToken = null;
+        say("");
+        show("step-done");
+      } catch {
+        say("Couldn't reach the server. Try again.", true);
+      } finally {
+        $("delete").disabled = false;
+      }
+    };
+  </script>
+</body>
+</html>
